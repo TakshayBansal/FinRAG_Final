@@ -1,0 +1,232 @@
+{
+  "score": 66.68433865733482,
+  "direction": "bullish",
+  "confidence": 74.40868876285218,
+  "component_scores": {
+    "sentiment": 65.3651970162996,
+    "yoy_trend": 52.8,
+    "risk_adjusted": 60.365197016299604,
+    "quantitative": 76.675,
+    "llm_judge": 82.5
+  },
+  "breakdown": {
+    "sentiment_analysis": {
+      "overall_score": 65.3651970162996,
+      "raw_score": 0.307303940325992,
+      "aspect_scores": [
+        {
+          "aspect": "Revenue & Growth",
+          "question": "What are the revenue trends, growth rates, and sales performance? Provide specific numbers.",
+          "sentiment_score": 0.7,
+          "retrieval_confidence": 0.4300511607138623,
+          "weighted_score": 0.07525895312492589,
+          "weight": 0.25,
+          "answer_preview": "The revenue trends, growth rates, and sales performance across various companies and sectors mentioned in the provided context are as follows:\n\n1. **TCS** reported a revenue from operations for FY 202..."
+        },
+        {
+          "aspect": "Profitability",
+          "question": "What are the profit margins, net income, and profitability trends? Include specific percentages.",
+          "sentiment_score": 0.8,
+          "retrieval_confidence": 0.35777771424973037,
+          "weighted_score": 0.057244434279956874,
+          "weight": 0.2,
+          "answer_preview": "The provided context does not offer specific profit margins or profitability trends in terms of percentages across all documents. However, it does provide some insights into net income and profitabili..."
+        },
+        {
+          "aspect": "Risk Factors",
+          "question": "What are the key risk factors, challenges, and threats mentioned in the report?",
+          "sentiment_score": 0.2,
+          "retrieval_confidence": 0.37323653054244565,
+          "weighted_score": 0.011197095916273369,
+          "weight": 0.15,
+          "answer_preview": "The provided documents do not explicitly list key risk factors, challenges, or threats faced by the companies mentioned. Instead, they focus on governance structures, board changes, project launches, ..."
+        },
+        {
+          "aspect": "Strategic Initiatives",
+          "question": "What strategic initiatives, innovations, and future plans are mentioned?",
+          "sentiment_score": 0.9,
+          "retrieval_confidence": 0.501293831054485,
+          "weighted_score": 0.06767466719235547,
+          "weight": 0.15,
+          "answer_preview": "The documents outline several strategic initiatives, innovations, and future plans across different companies, focusing on areas such as AI and digital initiatives, environmental sustainability, finan..."
+        },
+        {
+          "aspect": "Market Position",
+          "question": "What is the company's competitive position, market share, and industry standing?",
+          "sentiment_score": 0.8,
+          "retrieval_confidence": 0.4161021546865517,
+          "weighted_score": 0.033288172374924145,
+          "weight": 0.1,
+          "answer_preview": "The context provided does not contain specific information regarding the company's competitive position, market share, or industry standing in terms of numerical rankings or comparisons with competito..."
+        },
+        {
+          "aspect": "Financial Health",
+          "question": "What is the company's financial stability, cash flow, and debt situation?",
+          "sentiment_score": 0.9,
+          "retrieval_confidence": 0.4832521075037734,
+          "weighted_score": 0.04349268967533961,
+          "weight": 0.1,
+          "answer_preview": "The company demonstrates financial stability with robust liquidity, as indicated by its ability to prepay long-term debts of \u20b94,495 crore and redeem debentures of \u20b9700 crore in India. Its cash flow po..."
+        },
+        {
+          "aspect": "Corporate Governance",
+          "question": "What are the management quality indicators and governance practices?",
+          "sentiment_score": 0.8,
+          "retrieval_confidence": 0.4786981940554159,
+          "weighted_score": 0.01914792776221664,
+          "weight": 0.05,
+          "answer_preview": "The management quality indicators and governance practices highlighted in the provided context include maintaining transparency and integrity at the highest levels of governance, addressing conflicts ..."
+        }
+      ],
+      "confidence": 43.43445275437521
+    },
+    "yoy_trends": {
+      "score": 52.8,
+      "revenue_growth": 0.018,
+      "earnings_growth": 0.01,
+      "trend_analysis": "The context provided does not contain comprehensive data on revenue and profit trends over multiple years for a direct year-over-year comparison across all documents. However, specific financial figures for certain years are mentioned for a few entities, which can be highlighted:\n\n1. **TCS (Tata Consultancy Services)**\n   - FY 2024: Revenue from operations is \u20b9240,893 crore, indicating a year-on-year growth of 6.8% from the previous year. The exact revenue figure for the previous year (FY 2023) ..."
+    },
+    "risk_adjusted": {
+      "score": 60.365197016299604,
+      "base_score": 65.3651970162996,
+      "risk_adjustment": -5,
+      "risk_analysis": "The provided context does not contain specific information regarding the key risks, challenges, and uncertainties facing the company directly. However, based on the nature of the initiatives and changes mentioned across the documents, we can infer potential areas of concern:\n\n1. **Integration and Execution Risks**: The merger activities, such as the one mentioned between HDFC Bank and erstwhile HDFC Limited, often come with integration challenges. Ensuring operational efficiency improvements and..."
+    },
+    "quantitative": {
+      "score": 76.675,
+      "confidence": 100.0,
+      "breakdown": {
+        "valuation": 65.0,
+        "profitability": 77.5,
+        "growth": 45.0,
+        "financial_health": 68.33333333333333,
+        "momentum": 152.0
+      },
+      "raw_data": {
+        "ticker": "WIPRO.NS",
+        "company_name": "Wipro Limited",
+        "sector": "Technology",
+        "industry": "Information Technology Services",
+        "current_price": 239.84,
+        "market_cap": 2555888271360,
+        "pe_ratio": 18.679127,
+        "forward_pe": 9.487341,
+        "peg_ratio": null,
+        "price_to_book": 2.91801,
+        "price_to_sales": 2.8508072,
+        "enterprise_value": 2128854777856,
+        "ev_to_revenue": 2.374,
+        "ev_to_ebitda": 12.394,
+        "profit_margin": 0.15057999,
+        "operating_margin": 0.16420999,
+        "gross_margin": 0.30118,
+        "roe": 0.16108999,
+        "roa": 0.073070005,
+        "roic": null,
+        "revenue_growth": 0.018,
+        "earnings_growth": 0.01,
+        "earnings_quarterly_growth": 0.012,
+        "revenue_per_share": 85.652,
+        "total_cash": 511180013568,
+        "total_debt": 161637007360,
+        "debt_to_equity": 18.738,
+        "current_ratio": 2.256,
+        "quick_ratio": 2.157,
+        "free_cash_flow": 126163623936,
+        "operating_cash_flow": 161768996864,
+        "dividend_yield": 4.65,
+        "dividend_rate": 11.0,
+        "payout_ratio": 0.856,
+        "target_mean_price": 253.06976,
+        "target_high_price": 300.0,
+        "target_low_price": 185.0,
+        "recommendation_key": "hold",
+        "number_of_analyst_opinions": 43,
+        "price_change_1m": 1.734887099847561,
+        "price_change_3m": -8.405408445057477,
+        "price_change_6m": -19.90910348092884,
+        "price_change_1y": -13.01930722255849,
+        "volatility": 25.749773401553778,
+        "52_week_high": 324.6,
+        "52_week_low": 228.0,
+        "average_volume": 8959292,
+        "beta": 0.59,
+        "data_fetch_time": "2025-11-10T21:39:52.747937",
+        "data_completeness": 100.0
+      }
+    },
+    "llm_judge": {
+      "score": 82.5,
+      "reasoning": "82.5",
+      "context_preview": "Based on the provided context, the companies discussed across the documents have shown a proactive approach in enhancing their strategic position through board changes, significant investments in projects and initiatives, and a focus on sustainability and digital transformation. However, specific financial performance figures such as revenue, profit margins, or EBITDA are not comprehensively detailed in the context provided, making it challenging to offer a detailed financial performance overvie..."
+    },
+    "financial_data": {
+      "ticker": "WIPRO.NS",
+      "company_name": "Wipro Limited",
+      "sector": "Technology",
+      "industry": "Information Technology Services",
+      "current_price": 239.84,
+      "market_cap": 2555888271360,
+      "pe_ratio": 18.679127,
+      "forward_pe": 9.487341,
+      "peg_ratio": null,
+      "price_to_book": 2.91801,
+      "price_to_sales": 2.8508072,
+      "enterprise_value": 2128854777856,
+      "ev_to_revenue": 2.374,
+      "ev_to_ebitda": 12.394,
+      "profit_margin": 0.15057999,
+      "operating_margin": 0.16420999,
+      "gross_margin": 0.30118,
+      "roe": 0.16108999,
+      "roa": 0.073070005,
+      "roic": null,
+      "revenue_growth": 0.018,
+      "earnings_growth": 0.01,
+      "earnings_quarterly_growth": 0.012,
+      "revenue_per_share": 85.652,
+      "total_cash": 511180013568,
+      "total_debt": 161637007360,
+      "debt_to_equity": 18.738,
+      "current_ratio": 2.256,
+      "quick_ratio": 2.157,
+      "free_cash_flow": 126163623936,
+      "operating_cash_flow": 161768996864,
+      "dividend_yield": 4.65,
+      "dividend_rate": 11.0,
+      "payout_ratio": 0.856,
+      "target_mean_price": 253.06976,
+      "target_high_price": 300.0,
+      "target_low_price": 185.0,
+      "recommendation_key": "hold",
+      "number_of_analyst_opinions": 43,
+      "price_change_1m": 1.734887099847561,
+      "price_change_3m": -8.405408445057477,
+      "price_change_6m": -19.90910348092884,
+      "price_change_1y": -13.01930722255849,
+      "volatility": 25.749773401553778,
+      "52_week_high": 324.6,
+      "52_week_low": 228.0,
+      "average_volume": 8959292,
+      "beta": 0.59,
+      "data_fetch_time": "2025-11-10T21:39:52.747937",
+      "data_completeness": 100.0
+    }
+  },
+  "key_drivers": [
+    "Revenue & Growth: Strong performance",
+    "Profitability: Strong performance",
+    "Strategic Initiatives: Strong performance",
+    "Market Position: Strong performance",
+    "Financial Health: Strong performance"
+  ],
+  "risk_factors": [
+    "High debt-to-equity ratio: 18.74"
+  ],
+  "metadata": {
+    "ticker": "WIPRO.NS",
+    "company_name": "Wipro",
+    "time_horizon": "6-12 months",
+    "generated_at": "2025-11-10T21:42:07.031244"
+  }
+}

@@ -1,0 +1,533 @@
+"""
+Full Pathway-backed VectorStore implementation for FinRAG.
+
+This module implements a *true* Pathway VectorStore integration that:
+- uses Pathway's VectorStoreServer to build an ANN index (USearch/HNSW internally)
+- supports pre-computed embeddings via a custom UDF embedder
+- supports incremental / streaming updates through the VectorStoreClient API
+- exposes simple synchronous wrappers for add/search/save/load operations
+
+Requirements:
+- pathway[xpack-llm] installed
+- running on Linux/WSL (Pathway recommends Linux)
+
+This file intentionally tries to follow the public Pathway APIs documented at
+https://pathway.com/developers/api-docs/pathway-xpacks-llm/vectorstore/
+
+If Pathway is not present, the module still provides a NumPy fallback for
+small-scale development and testing.
+"""
+
+from __future__ import annotations
+import logging
+from typing import List, Dict, Any, Tuple, Optional
+from dataclasses import dataclass
+from pathlib import Path
+import json
+import tempfile
+import shutil
+import asyncio
+import numpy as np
+
+logger = logging.getLogger(__name__)
+
+# Try to import Pathway components; keep graceful fallback
+try:
+    import pathway as pw
+    from pathway.xpacks.llm.vector_store import VectorStoreServer, VectorStoreClient
+    PATHWAY_AVAILABLE = True
+    PATHWAY_ERROR = None
+except Exception as e:
+    PATHWAY_AVAILABLE = False
+    PATHWAY_ERROR = str(e)
+    pw = None
+    VectorStoreServer = None
+    VectorStoreClient = None
+
+# Import ClusterNode from the project; robust import handling
+try:
+    from ..core.clustering import ClusterNode
+except Exception:
+    # Fallback for direct invocation from repo root
+    import sys
+    _root = Path(__file__).resolve().parents[2]
+    if str(_root) not in sys.path:
+        sys.path.insert(0, str(_root))
+    from finrag.core.clustering import ClusterNode
+
+
+@dataclass
+class PathwayConfig:
+    host: str = "127.0.0.1"
+    port: int = 8754
+    dimension: int = 1536
+    metric: str = "cosine"
+    index_type: str = "usearch"  # leave option for other index types
+    enable_streaming: bool = False
+    persistence_path: Optional[str] = None  # path that Pathway server may use for caching
+
+    def __post_init__(self):
+        if not PATHWAY_AVAILABLE:
+            import platform
+            if platform.system() == "Windows":
+                logger.warning(
+                    "Pathway not installed or not available on this platform. "
+                    "If you're on Windows, use WSL and install pathway[xpack-llm]. "
+                    f"Underlying import error: {PATHWAY_ERROR}"
+                )
+            else:
+                logger.warning(
+                    "Pathway not installed. Falling back to NumPy backend. "
+                    f"Underlying import error: {PATHWAY_ERROR}"
+                )
+
+
+class PathwayVectorStore:
+    """A Pathway-based VectorStore with full Pathway VectorStoreServer + Client usage.
+
+    Behavior:
+    - In non-streaming/static mode the server is not required; we use a local
+      NumPy-based search (useful for tests and offline use).
+    - In streaming mode (enable_streaming=True) we start a Pathway VectorStoreServer
+      which builds an ANN index under the hood and exposes HTTP endpoints. We then
+      use VectorStoreClient to talk to the running server for queries and incremental adds.
+    """
+
+    def __init__(self, config: PathwayConfig | None = None):
+        self.config = config or PathwayConfig()
+        self.nodes: Dict[str, ClusterNode] = {}
+        self.node_ids: List[str] = []
+        self.embeddings: Optional[np.ndarray] = None
+        self.is_built = False
+
+        # Pathway server / client handles
+        self.server: Optional[VectorStoreServer] = None
+        self.server_thread = None
+        self.client: Optional[VectorStoreClient] = None
+
+        # embedding cache for precomputed embeddings (id -> np.array)
+        self.embedding_cache: Dict[str, np.ndarray] = {}
+
+        # temp_dir used when constructing a server-backed index from files
+        self._temp_docs_dir: Optional[str] = None
+
+        # choose backend based on availability & config
+        self.use_pathway = PATHWAY_AVAILABLE and self.config.enable_streaming
+
+        if self.use_pathway:
+            logger.info("Pathway available and streaming enabled — will use Pathway server")
+        elif PATHWAY_AVAILABLE:
+            logger.info("Pathway available but streaming disabled — using local NumPy fallback by default")
+        else:
+            logger.info("Pathway not available — using NumPy fallback")
+
+    # ---------- Node management ----------
+    def add_nodes(self, nodes: List[ClusterNode]) -> None:
+        """Add nodes to the internal store. If the Pathway server is running
+        and streaming is enabled, add nodes into the running VectorStore using
+        the VectorStoreClient's async add methods (incremental ingestion).
+        Otherwise update the in-memory embeddings and mark index as not-built.
+        """
+        for node in nodes:
+            self.nodes[node.node_id] = node
+            if node.node_id not in self.node_ids:
+                self.node_ids.append(node.node_id)
+            # cache embedding
+            self.embedding_cache[node.node_id] = np.array(node.embedding, dtype=float)
+
+        # rebuild embeddings array for local search
+        self.embeddings = np.array([self.embedding_cache[nid] for nid in self.node_ids])
+        self.is_built = False
+
+        # If a Pathway client is connected, push documents incrementally
+        if self.client is not None:
+            # Build list of documents acceptable by VectorStoreClient
+            docs = [
+                {
+                    "text": self.nodes[nid].text,
+                    "metadata": {"node_id": nid, **self.nodes[nid].metadata}
+                }
+                for nid in self.node_ids
+            ]
+            # Use async client method to add documents — run to completion
+            try:
+                asyncio.run(self._client_add_documents(docs))
+            except Exception as e:
+                logger.warning(f"Failed to push documents to Pathway server: {e}")
+
+        logger.info(f"Added {len(nodes)} nodes (total: {len(self.nodes)})")
+
+    async def _client_add_documents(self, documents: List[Dict[str, Any]]) -> None:
+        """Async helper to call VectorStoreClient.aadd_documents if available."""
+        if not self.client:
+            raise RuntimeError("Pathway client is not initialized")
+
+        # VectorStoreClient.aadd_documents expects a list of langchain Document-like items
+        try:
+            if hasattr(self.client, "aadd_documents"):
+                await self.client.aadd_documents(documents)
+            elif hasattr(self.client, "aadd_texts"):
+                texts = [d["text"] for d in documents]
+                metadatas = [d.get("metadata", {}) for d in documents]
+                await self.client.aadd_texts(texts, metadatas)
+            else:
+                logger.warning("VectorStoreClient does not expose known async add methods")
+        except Exception as e:
+            logger.error(f"Error while adding documents to Pathway VectorStore: {e}")
+            raise
+
+    # ---------- Index building & server control ----------
+    def build_index(self) -> None:
+        """If streaming is enabled, ensure the Pathway server is started and
+        the dataset is indexed. If streaming is disabled, keep the local NumPy
+        fallback index (already represented by self.embeddings).
+        """
+        if self.config.enable_streaming and PATHWAY_AVAILABLE:
+            if self.server is None:
+                logger.info("Starting Pathway VectorStore server for indexing...")
+                self.start_server()
+            else:
+                logger.info("Pathway server already running; requesting statistics to trigger indexing")
+                # Optionally call statistics to ensure indexing is performed
+                try:
+                    asyncio.run(self._client_get_statistics())
+                except Exception:
+                    pass
+            self.is_built = True
+            return
+
+        # Fallback: local NumPy "index" is simply the embeddings matrix
+        if self.embeddings is None or len(self.embeddings) == 0:
+            raise ValueError("No embeddings available. Call add_nodes() first.")
+
+        self.is_built = True
+        logger.info(f"Built local NumPy index with {len(self.node_ids)} vectors")
+
+    def start_server(self) -> None:
+        """Start a Pathway VectorStoreServer. This will create a temporary
+        directory with documents (one file per node) and build a Pathway pipeline
+        that performs parsing, embedding (via custom UDF returning precomputed embeddings),
+        indexing, and exposes an HTTP REST interface.
+
+        The server object is kept in self.server and a VectorStoreClient is created
+        to communicate with it (self.client).
+        """
+        if not PATHWAY_AVAILABLE:
+            raise RuntimeError("Pathway is not available on this Python runtime")
+
+        # If server already running, do nothing
+        if self.server is not None:
+            logger.info("Pathway server already started")
+            return
+
+        # Create temp dir containing text files for ingestion
+        tmpdir = tempfile.mkdtemp(prefix="finrag_pathway_")
+        self._temp_docs_dir = tmpdir
+
+        for node_id in self.node_ids:
+            node = self.nodes[node_id]
+            p = Path(tmpdir) / f"{node_id}.txt"
+            with open(p, "w", encoding="utf-8") as f:
+                f.write(node.text)
+
+        # Read files as a Pathway table (binary read, preserve metadata including _path)
+        docs = pw.io.fs.read(
+            tmpdir,
+            format="binary",
+            mode="static",
+            with_metadata=True,
+        )
+
+        # Create an async UDF embedder that returns precomputed embeddings for the document
+        @pw.udf
+        async def custom_embedder(text: str, metadata: dict) -> List[float]:
+            # Pathway provides the file path in metadata as '_path'
+            node_id = None
+            if metadata and "_path" in metadata:
+                node_id = Path(metadata["_path"]).stem
+            if node_id and node_id in self.embedding_cache:
+                return self.embedding_cache[node_id].tolist()
+            # fallback: try to find by exact text match
+            for nid, n in self.nodes.items():
+                if n.text == text:
+                    return self.embedding_cache.get(nid, np.zeros(self.config.dimension)).tolist()
+            # Last resort: zeros
+            logger.warning("custom_embedder: returning zero vector for missing embedding")
+            return [0.0] * self.config.dimension
+
+        # parser: bytes -> List[(text, metadata)]
+        def custom_parser(data: bytes) -> List[Tuple[str, Dict[str, Any]]]:
+            text = data.decode("utf-8")
+            return [(text, {})]
+
+        # Instantiate the VectorStoreServer
+        self.server = VectorStoreServer(
+            docs,
+            embedder=custom_embedder,
+            parser=custom_parser,
+            splitter=None,
+        )
+
+        # Run server in a separate thread so the current program can continue
+        try:
+            thread = self.server.run_server(
+                host=self.config.host,
+                port=self.config.port,
+                threaded=True,
+                with_cache=True,
+                cache_backend=pw.persistence.Backend.filesystem(self.config.persistence_path or "./pw_cache"),
+            )
+            self.server_thread = thread
+            logger.info(f"Pathway VectorStore server started at http://{self.config.host}:{self.config.port}")
+
+            # Create a client connected to the running server
+            self.client = VectorStoreClient(host=self.config.host, port=self.config.port)
+
+            # Optionally push documents if the client supports add endpoints
+            # Many server implementations will also index documents automatically at start.
+            try:
+                asyncio.run(self._client_get_statistics())
+            except Exception:
+                logger.debug("Unable to fetch statistics right after server start; continuing")
+
+        except Exception as e:
+            # Clean up temp dir on error
+            shutil.rmtree(tmpdir, ignore_errors=True)
+            self._temp_docs_dir = None
+            self.server = None
+            logger.error(f"Failed to start Pathway VectorStore server: {e}")
+            raise
+
+    def stop_server(self) -> None:
+        """Stop the Pathway server (if running) and clean resources."""
+        if not self.server:
+            return
+        # Pathway server does not currently expose a guaranteed stop() API in the public docs
+        # but run_server(threaded=True) returns a Thread object which we can join. We also
+        # attempt to release references.
+        try:
+            if self.server_thread and getattr(self.server_thread, "is_alive", lambda: False)():
+                logger.info("Waiting for server thread to finish...")
+                self.server_thread.join(timeout=2)
+        finally:
+            # Clear objects and temp dir
+            self.server = None
+            self.client = None
+            if self._temp_docs_dir:
+                shutil.rmtree(self._temp_docs_dir, ignore_errors=True)
+                self._temp_docs_dir = None
+            logger.info("Pathway server stopped and resources cleaned up")
+
+    async def _client_get_statistics(self) -> Dict[str, Any]:
+        if not self.client:
+            raise RuntimeError("Client not initialized")
+        if hasattr(self.client, "get_vectorstore_statistics"):
+            return await self.client.get_vectorstore_statistics()
+        return {}
+
+    # ---------- Searching ----------
+    def search(
+        self,
+        query: Optional[str] = None,
+        query_embedding: Optional[np.ndarray] = None,
+        k: int = 10,
+        metadata_filter: Optional[str] = None,
+    ) -> List[Tuple[ClusterNode, float]]:
+        """Search for similar nodes.
+
+        Two modes:
+        - If a Pathway client is connected, use the remote server query API (supports
+          text queries and vector queries and server-side metadata filtering).
+        - Otherwise use local NumPy cosine-similarity fallback on precomputed embeddings.
+        """
+        if not self.is_built:
+            self.build_index()
+
+        if self.client is not None and PATHWAY_AVAILABLE:
+            # Use the client to query. Provide either query (text) or embedding vector
+            try:
+                if query_embedding is not None and hasattr(self.client, "similarity_search_by_vector"):
+                    # Ensure the embedding is a plain list
+                    emb = np.asarray(query_embedding).tolist()
+                    # client.similarity_search_by_vector might be async; call with asyncio.run
+                    if asyncio.get_event_loop().is_running():
+                        # Running in an event loop (e.g., notebook) — call sync wrapper is not possible
+                        # In such contexts the caller should use async methods directly. We'll try to call sync method if exists.
+                        results = self.client.similarity_search_by_vector(emb, k=k, metadata_filter=metadata_filter)
+                    else:
+                        results = asyncio.run(self.client.similarity_search_by_vector(emb, k=k, metadata_filter=metadata_filter))
+                elif query is not None:
+                    # text query
+                    if asyncio.get_event_loop().is_running():
+                        results = self.client.query(query, k=k, metadata_filter=metadata_filter)
+                    else:
+                        results = asyncio.run(self.client.query(query, k=k, metadata_filter=metadata_filter))
+                else:
+                    raise ValueError("Either query (text) or query_embedding must be provided")
+
+                # Normalize client results into (ClusterNode, score)
+                normalized: List[Tuple[ClusterNode, float]] = []
+                for item in results:
+                    # Pathway client's query returns items that contain at least 'text' and 'metadata' keys
+                    metadata = item.get("metadata") if isinstance(item, dict) else getattr(item, "metadata", {})
+                    text = item.get("text") if isinstance(item, dict) else getattr(item, "page_content", None)
+                    score = item.get("score") if isinstance(item, dict) else getattr(item, "score", 0.0)
+
+                    node_id = None
+                    if metadata and isinstance(metadata, dict):
+                        node_id = metadata.get("node_id") or metadata.get("id")
+                    # fallback: try to match by text
+                    if node_id is None:
+                        for nid, n in self.nodes.items():
+                            if n.text == text:
+                                node_id = nid
+                                break
+
+                    if node_id and node_id in self.nodes:
+                        normalized.append((self.nodes[node_id], float(score)))
+                    else:
+                        # create ephemeral node
+                        ephemeral = ClusterNode(
+                            node_id=f"ephemeral_{len(normalized)}",
+                            text=text or "",
+                            embedding=np.array(self.embedding_cache.get(node_id, np.zeros(self.config.dimension))),
+                            children=[],
+                            level=0,
+                            metadata=metadata or {},
+                        )
+                        normalized.append((ephemeral, float(score)))
+
+                return normalized
+
+            except Exception as e:
+                logger.warning(f"Pathway client query failed: {e}. Falling back to local NumPy search.")
+                return self._numpy_search(query_embedding, k)
+
+        # Fallback: local NumPy-based cosine similarity search
+        return self._numpy_search(query_embedding, k)
+
+    def _numpy_search(self, query_embedding: Optional[np.ndarray], k: int) -> List[Tuple[ClusterNode, float]]:
+        if query_embedding is None:
+            raise ValueError("Local search requires query_embedding")
+        if self.embeddings is None or len(self.embeddings) == 0:
+            raise ValueError("No embeddings available for local search")
+
+        from sklearn.metrics.pairwise import cosine_similarity
+        sims = cosine_similarity([query_embedding], self.embeddings)[0]
+        top_k = min(k, len(sims))
+        idxs = np.argsort(sims)[-top_k:][::-1]
+        results: List[Tuple[ClusterNode, float]] = []
+        for i in idxs:
+            nid = self.node_ids[i]
+            results.append((self.nodes[nid], float(sims[i])))
+        return results
+
+    def get_statistics(self) -> Dict[str, Any]:
+        """
+        Return diagnostic statistics about the vector store.
+        Compatible with retriever.get_statistics().
+        """
+        stats = {
+            "total_nodes": len(self.node_ids),
+            "embedding_dimension": self.config.dimension,
+            "metric": self.config.metric,
+            "backend": "pathway" if self.client is not None else "numpy",
+            "is_built": self.is_built,
+            "streaming_enabled": self.config.enable_streaming,
+        }
+
+        # Count nodes by level
+        level_counts = {}
+        for nid in self.node_ids:
+            lvl = self.nodes[nid].level
+            level_counts[lvl] = level_counts.get(lvl, 0) + 1
+        stats["levels"] = level_counts
+
+        return stats
+
+    # ---------- Persistence: save/load ----------
+    def save(self, path: str) -> None:
+        p = Path(path)
+        p.mkdir(parents=True, exist_ok=True)
+
+        # Save config
+        with open(p / "pathway_config.json", "w", encoding="utf-8") as f:
+            json.dump(self.config.__dict__, f, indent=2)
+
+        # Save node JSON (embeddings as lists)
+        node_data = {"node_ids": self.node_ids, "nodes": {}}
+        for nid in self.node_ids:
+            n = self.nodes[nid]
+            node_data["nodes"][nid] = {
+                "node_id": n.node_id,
+                "text": n.text,
+                "embedding": self.embedding_cache[nid].tolist(),
+                "level": n.level,
+                "metadata": n.metadata,
+                "children_ids": [c.node_id for c in n.children],
+            }
+        with open(p / "pathway_nodes.json", "w", encoding="utf-8") as f:
+            json.dump(node_data, f, indent=2)
+
+        logger.info(f"Saved PathwayVectorStore to {p}")
+
+    @classmethod
+    def load(cls, path: str) -> "PathwayVectorStore":
+        p = Path(path)
+        with open(p / "pathway_config.json", "r", encoding="utf-8") as f:
+            cfg = json.load(f)
+        config = PathwayConfig(**cfg)
+        store = cls(config)
+
+        with open(p / "pathway_nodes.json", "r", encoding="utf-8") as f:
+            node_data = json.load(f)
+
+        # Reconstruct nodes
+        all_nodes: Dict[str, ClusterNode] = {}
+        for nid, data in node_data["nodes"].items():
+            all_nodes[nid] = ClusterNode(
+                node_id=data["node_id"],
+                text=data["text"],
+                embedding=np.array(data["embedding"]),
+                children=[],
+                level=data.get("level", 0),
+                metadata=data.get("metadata", {}),
+            )
+
+        # Rebuild children
+        for nid, data in node_data["nodes"].items():
+            all_nodes[nid].children = [all_nodes[cid] for cid in data.get("children_ids", []) if cid in all_nodes]
+
+        # Add nodes to store
+        nodes_list = [all_nodes[nid] for nid in node_data["node_ids"]]
+        store.add_nodes(nodes_list)
+        logger.info(f"Loaded PathwayVectorStore from {p}")
+        return store
+
+    def clear(self) -> None:
+        self.nodes.clear()
+        self.node_ids.clear()
+        self.embeddings = None
+        self.embedding_cache.clear()
+        self.is_built = False
+        # don't touch server/client here
+        logger.info("Cleared in-memory vector store")
+
+
+# Provide a specialized server class for convenience
+class PathwayVectorStoreServer(PathwayVectorStore):
+    """Thin subclass that favors streaming """
+
+    def __init__(self, config: PathwayConfig | None = None):
+        config = config or PathwayConfig()
+        config.enable_streaming = True
+        super().__init__(config)
+
+    # expose async client methods for advanced users
+    async def async_query(self, *args, **kwargs):
+        if not self.client:
+            raise RuntimeError("Client not initialized; start the server first")
+        return await self.client.query(*args, **kwargs)
+
+
+# End of module
