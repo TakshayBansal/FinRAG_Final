@@ -94,14 +94,9 @@ def main():
     
     queries = [
         {
-            "question": "How are tech companies performing in 2024?",
+            "question": "Do you have information about Shriram Finance or Hyundai Motors or TCS or Wipro",
             "method": "tree_traversal",
             "description": "Hierarchical search (good for overview)"
-        },
-        {
-            "question": "Compare between TCS and WIRPO?",
-            "method": "collapsed_tree",
-            "description": "Flat search (good for specific facts)"
         }
     ]
     

@@ -35,10 +35,12 @@ ENV/
 
 # FinRAG specific
 cache/
-data/
+new_data/
 finrag_index/
+finrag_tree/
 finrag_example_index/
 *.pkl
+*.json
 .DS_Store
 
 # API Keys and Environment Variables (never commit these!)

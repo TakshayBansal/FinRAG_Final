@@ -1,0 +1,9 @@
+# API Requirements for FinRAG
+# Install with: pip install -r requirements_api.txt
+
+fastapi>=0.104.0
+uvicorn[standard]>=0.24.0
+pydantic>=2.0.0
+python-multipart>=0.0.6
+
+# All base requirements from requirements.txt are also needed

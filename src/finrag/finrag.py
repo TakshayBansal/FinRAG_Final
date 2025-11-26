@@ -101,11 +101,13 @@ class FinRAG:
             summarization_length=self.config.summarization_length
         )
         
+        # Pass pathway_config to tree if using Pathway
         self.tree = RAPTORTree(
             embedding_model=self.embedding_model,
             summarization_model=self.summarization_model,
             config=tree_config,
-            use_metadata_clustering=self.config.use_metadata_clustering
+            use_metadata_clustering=self.config.use_metadata_clustering,
+            pathway_config=self.pathway_config if self.use_pathway else None
         )
         
         self.retriever = None
@@ -304,6 +306,60 @@ class FinRAG:
         
         self._log("FinRAG system is ready.")
     
+    def add_documents_incremental(self, documents: List[str]) -> None:
+        """
+        Incrementally add new documents to an existing RAPTOR tree.
+        
+        This updates the tree structure and all parent layers without rebuilding from scratch.
+        The retriever is automatically updated to use the new tree.
+        
+        Args:
+            documents: List of new document texts to add
+        
+        Raises:
+            RuntimeError: If no tree exists yet (call add_documents first)
+        """
+        if not self.tree.all_nodes:
+            raise RuntimeError(
+                "No existing tree found. Use add_documents() to build the initial tree first."
+            )
+        
+        self._log("Processing new documents for incremental addition...")
+        
+        # Chunk new documents
+        self._log("Chunking new documents...")
+        all_chunks = []
+        for doc in documents:
+            # Use metadata extraction if metadata clustering is enabled
+            if self.config.use_metadata_clustering:
+                chunks = self.chunker.chunk_text_with_metadata(doc)
+            else:
+                chunks = self.chunker.chunk_text(doc)
+            all_chunks.extend(chunks)
+        
+        self._log(f"Created {len(all_chunks)} new chunks")
+        
+        # Create embeddings for new chunks
+        self._log("Creating embeddings for new chunks...")
+        batch_size = 100
+        embeddings_list = []
+        
+        for i in range(0, len(all_chunks), batch_size):
+            batch = all_chunks[i:i+batch_size]
+            batch_texts = [chunk["text"] for chunk in batch]
+            batch_embeddings = self.embedding_model.create_embeddings(batch_texts)
+            embeddings_list.append(batch_embeddings)
+        
+        embeddings = np.vstack(embeddings_list)
+        self._log(f"Created {len(embeddings)} embeddings")
+        
+        # Add to tree incrementally
+        self._log("Updating RAPTOR tree incrementally...")
+        self.tree.add_documents_incremental(all_chunks, embeddings)
+        
+        # Retriever automatically uses updated tree (no reinit needed)
+        self._log("Tree updated successfully. Retriever is using updated tree.")
+    
     def query(
         self,
         question: str,
@@ -332,18 +388,25 @@ class FinRAG:
         
         # Retrieve relevant context
         self._log(f"Retrieving context using {retrieval_method}...")
+        self._log(f"Retriever type: {type(self.retriever).__name__}")
+        if hasattr(self.retriever, 'use_pathway'):
+            self._log(f"Using Pathway: {self.retriever.use_pathway}")
+        if hasattr(self.retriever, 'vector_store'):
+            self._log(f"Vector store available: {self.retriever.vector_store is not None}")
+        
         context = self.retriever.retrieve_with_context(
             question,
             method=retrieval_method,
-            k=top_k
+            k=top_k,
+            include_children=True  # Include children context for richer information
         )
+        
+        # Retrieve nodes for metadata
+        retrieved_nodes = self.retriever.retrieve(question, retrieval_method, top_k)
         
         # Answer question
         self._log("Generating answer...")
         result = self.qa_model.answer_question(context, question)
-        
-        # Add retrieval metadata
-        retrieved_nodes = self.retriever.retrieve(question, retrieval_method, top_k)
         result["retrieved_nodes"] = [
             {
                 "node_id": node.node_id,
@@ -379,11 +442,12 @@ class FinRAG:
         Args:
             path: Directory path to load from
         """
-        # Load tree
+        # Load tree with pathway_config if using Pathway
         self.tree = RAPTORTree.load(
             path,
             self.embedding_model,
-            self.summarization_model
+            self.summarization_model,
+            pathway_config=self.pathway_config if self.use_pathway else None
         )
         
         # Initialize retriever

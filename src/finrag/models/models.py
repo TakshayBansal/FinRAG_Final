@@ -69,16 +69,25 @@ class OpenAIEmbeddingModel(BaseEmbeddingModel):
 class OpenAISummarizationModel(BaseSummarizationModel):
     """OpenAI-based summarization model."""
     
-    def __init__(self, model: str = "gpt-4-turbo-preview", api_key: str = None):
+    def __init__(self, model: str = "gpt-4o-mini", api_key: str = None):
         self.model = model
         self.client = OpenAI(api_key=api_key)
+        try:
+            self.encoding = tiktoken.encoding_for_model(model)
+        except KeyError:
+            self.encoding = tiktoken.get_encoding("cl100k_base")
+    
+    def count_tokens(self, text: str) -> int:
+        """Count tokens in text."""
+        return len(self.encoding.encode(text))
     
     @retry(stop=stop_after_attempt(3), wait=wait_exponential(multiplier=1, min=4, max=10))
     def summarize(self, texts: List[str], max_tokens: int = 200) -> str:
         """Summarize a list of text chunks with financial context awareness."""
         combined_text = "\n\n".join(texts)
         
-        prompt = f"""You are a financial document summarization expert. 
+        # Check token count and split if necessary
+        prompt_template = """You are a financial document summarization expert. 
 Summarize the following financial text chunks, preserving key financial information such as:
 - Monetary amounts and percentages
 - Dates and time periods
@@ -87,10 +96,70 @@ Summarize the following financial text chunks, preserving key financial informat
 - Important trends or changes
 
 Text to summarize:
-{combined_text}
+{text}
 
-Provide a concise summary in {max_tokens} tokens or less."""
-
+Provide a concise summary in {tokens} tokens or less."""
+        
+        # Reserve tokens for system message and response
+        # gpt-4o-mini has 128K context window
+        max_context = 120000  # Safe limit for gpt-4o-mini (128K tokens)
+        prompt_overhead = self.count_tokens(prompt_template.format(text="", tokens=max_tokens))
+        available_tokens = max_context - prompt_overhead - max_tokens - 100  # 100 token safety buffer
+        
+        text_tokens = self.count_tokens(combined_text)
+        
+        if text_tokens > available_tokens:
+            logger.warning(f"Cluster too large ({text_tokens} tokens), splitting into chunks")
+            # Split texts into smaller batches
+            summaries = []
+            current_batch = []
+            current_tokens = 0
+            
+            for text in texts:
+                text_token_count = self.count_tokens(text)
+                if current_tokens + text_token_count > available_tokens:
+                    # Summarize current batch
+                    if current_batch:
+                        batch_text = "\n\n".join(current_batch)
+                        prompt = prompt_template.format(text=batch_text, tokens=max_tokens)
+                        response = self.client.chat.completions.create(
+                            model=self.model,
+                            messages=[
+                                {"role": "system", "content": "You are a financial document summarization expert."},
+                                {"role": "user", "content": prompt}
+                            ],
+                            max_tokens=max_tokens,
+                            temperature=0.3
+                        )
+                        summaries.append(response.choices[0].message.content)
+                    current_batch = [text]
+                    current_tokens = text_token_count
+                else:
+                    current_batch.append(text)
+                    current_tokens += text_token_count
+            
+            # Summarize last batch
+            if current_batch:
+                batch_text = "\n\n".join(current_batch)
+                prompt = prompt_template.format(text=batch_text, tokens=max_tokens)
+                response = self.client.chat.completions.create(
+                    model=self.model,
+                    messages=[
+                        {"role": "system", "content": "You are a financial document summarization expert."},
+                        {"role": "user", "content": prompt}
+                    ],
+                    max_tokens=max_tokens,
+                    temperature=0.3
+                )
+                summaries.append(response.choices[0].message.content)
+            
+            # If multiple summaries, combine them
+            if len(summaries) > 1:
+                logger.info(f"Created {len(summaries)} sub-summaries, combining...")
+                combined_text = "\n\n".join(summaries)
+        
+        # Final summarization
+        prompt = prompt_template.format(text=combined_text, tokens=max_tokens)
         response = self.client.chat.completions.create(
             model=self.model,
             messages=[
@@ -107,7 +176,7 @@ Provide a concise summary in {max_tokens} tokens or less."""
 class OpenAIQAModel(BaseQAModel):
     """OpenAI-based QA model for financial questions."""
     
-    def __init__(self, model: str = "gpt-4o-mini-realtime-preview", api_key: str = None):
+    def __init__(self, model: str = "gpt-4o-mini", api_key: str = None):
         self.model = model
         self.client = OpenAI(api_key=api_key)
     
@@ -198,6 +267,7 @@ class FinancialChunker(BaseChunker):
                 break
         
         return chunks
+    
     
     def extract_metadata(self, text: str, chunk_text: str = None) -> Dict[str, Any]:
         """

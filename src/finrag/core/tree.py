@@ -15,6 +15,14 @@ from .base_models import BaseEmbeddingModel, BaseSummarizationModel
 
 logger = logging.getLogger(__name__)
 
+# Import PathwayVectorStore for dual storage
+try:
+    from ..vectorstore import PathwayVectorStore, PathwayConfig
+    PATHWAY_AVAILABLE = True
+except ImportError:
+    PATHWAY_AVAILABLE = False
+    logger.warning("PathwayVectorStore not available. Dual storage disabled.")
+
 @dataclass
 class TreeConfig:
     """
@@ -37,6 +45,10 @@ class TreeConfig:
 class RAPTORTree:
     """
     Implements the RAPTOR tree structure for hierarchical document organization.
+    
+    Supports dual storage:
+    - JSON: Always used as primary backup
+    - PathwayVectorStore: Optional real-time vector storage for embeddings
     """
     
     def __init__(
@@ -44,7 +56,8 @@ class RAPTORTree:
         embedding_model: BaseEmbeddingModel,
         summarization_model: BaseSummarizationModel,
         config: TreeConfig = None,
-        use_metadata_clustering: bool = True
+        use_metadata_clustering: bool = True,
+        pathway_config: PathwayConfig = None
     ):
         self.embedding_model = embedding_model
         self.summarization_model = summarization_model
@@ -60,6 +73,13 @@ class RAPTORTree:
         self.root_nodes: List[ClusterNode] = []
         self.all_nodes: Dict[str, ClusterNode] = {}
         self.leaf_nodes: List[ClusterNode] = []
+        
+        # Initialize Pathway VectorStore if config provided
+        self.pathway_config = pathway_config
+        self.vectorstore = None
+        if pathway_config and PATHWAY_AVAILABLE:
+            self.vectorstore = PathwayVectorStore(pathway_config)
+            logger.info("Dual storage enabled: JSON + Pathway VectorStore")
     
     def build_tree(
         self,
@@ -68,6 +88,10 @@ class RAPTORTree:
     ) -> None:
         """
         Build the RAPTOR tree from document chunks.
+        
+        Stores nodes in both:
+        - self.all_nodes (in-memory for JSON backup)
+        - Pathway VectorStore (if configured)
         
         Args:
             chunks: List of document chunks with metadata
@@ -86,6 +110,11 @@ class RAPTORTree:
             )
             self.leaf_nodes.append(node)
             self.all_nodes[node.node_id] = node
+        
+        # Add leaf nodes to vectorstore
+        if self.vectorstore:
+            logger.info("Storing leaf nodes in Pathway VectorStore...")
+            self.vectorstore.add_nodes(self.leaf_nodes)
         
         # Build tree recursively
         current_level_nodes = self.leaf_nodes
@@ -110,6 +139,107 @@ class RAPTORTree:
         # Set root nodes
         self.root_nodes = current_level_nodes
         logger.info("Tree building complete! Total levels: %d", current_level + 1)
+        
+        # Build vectorstore index after all nodes are added
+        if self.vectorstore:
+            logger.info("Building Pathway VectorStore index...")
+            self.vectorstore.build_index()
+            logger.info("Pathway VectorStore ready for queries")
+    
+    def add_documents_incremental(
+        self,
+        new_chunks: List[Dict[str, Any]],
+        new_embeddings: np.ndarray
+    ) -> None:
+        """
+        Incrementally add new documents to an existing tree.
+        
+        This method:
+        1. Creates new leaf nodes from new chunks
+        2. Adds them to the existing leaf nodes
+        3. Rebuilds all parent layers by reclustering
+        4. Updates the vectorstore incrementally
+        
+        Args:
+            new_chunks: List of new document chunks with metadata
+            new_embeddings: Embeddings for each new chunk
+        """
+        if not self.all_nodes:
+            # No existing tree, do a full build
+            logger.info("No existing tree found. Building from scratch...")
+            return self.build_tree(new_chunks, new_embeddings)
+        
+        logger.info("Adding %d new chunks to existing tree incrementally...", len(new_chunks))
+        
+        # Create new leaf nodes
+        new_leaf_nodes = []
+        start_idx = len(self.leaf_nodes)
+        
+        for idx, (chunk, embedding) in enumerate(zip(new_chunks, new_embeddings)):
+            node = ClusterNode(
+                node_id=f"leaf_{start_idx + idx}",
+                text=chunk["text"],
+                embedding=embedding,
+                children=[],
+                level=0,
+                metadata=chunk
+            )
+            new_leaf_nodes.append(node)
+            self.all_nodes[node.node_id] = node
+        
+        # Add new leaves to existing leaves
+        self.leaf_nodes.extend(new_leaf_nodes)
+        
+        # Add new leaf nodes to vectorstore
+        if self.vectorstore:
+            logger.info("Adding new leaf nodes to Pathway VectorStore...")
+            self.vectorstore.add_nodes(new_leaf_nodes)
+        
+        # Remove old parent nodes from all_nodes (we'll rebuild them)
+        old_parent_ids = [
+            node_id for node_id, node in self.all_nodes.items()
+            if node.level > 0
+        ]
+        for node_id in old_parent_ids:
+            del self.all_nodes[node_id]
+        
+        logger.info("Rebuilding parent layers with updated leaf nodes...")
+        
+        # Rebuild tree from all leaves (old + new)
+        current_level_nodes = self.leaf_nodes
+        current_level = 0
+        
+        logger.info("Level 0 (leaves): %d nodes (added %d new)", 
+                   len(current_level_nodes), len(new_leaf_nodes))
+        
+        while current_level < self.config.max_depth and len(current_level_nodes) > 1:
+            logger.info("Rebuilding level %d...", current_level + 1)
+            next_level_nodes = self._build_level(
+                current_level_nodes,
+                current_level + 1
+            )
+            
+            if len(next_level_nodes) == 0:
+                break
+            
+            logger.info("Level %d: %d nodes", current_level + 1, len(next_level_nodes))
+            current_level_nodes = next_level_nodes
+            current_level += 1
+        
+        # Update root nodes
+        self.root_nodes = current_level_nodes
+        
+        logger.info("Incremental update complete! Total levels: %d", current_level + 1)
+        logger.info("Total nodes now: %d (leaves: %d, parents: %d)",
+                   len(self.all_nodes),
+                   len(self.leaf_nodes),
+                   len(self.all_nodes) - len(self.leaf_nodes))
+        
+        # Rebuild vectorstore index with all nodes
+        if self.vectorstore:
+            logger.info("Rebuilding Pathway VectorStore index...")
+            self.vectorstore.build_index()
+            logger.info("Pathway VectorStore ready for queries")
     
     def _inherit_metadata_from_children(
         self, 
@@ -265,10 +395,22 @@ class RAPTORTree:
             new_nodes.append(parent_node)
             self.all_nodes[parent_node.node_id] = parent_node
         
+        # Add new level nodes to vectorstore
+        if self.vectorstore and new_nodes:
+            logger.info("  Storing level %d nodes in Pathway VectorStore...", level)
+            self.vectorstore.add_nodes(new_nodes)
+        
         return new_nodes
     
     def save(self, path: str) -> None:
-        """Save the tree to disk."""
+        """
+        Save the tree to disk with dual storage.
+        
+        Saves:
+        1. JSON backup (always - primary format)
+        2. Pickle (optional - faster but can fail)
+        3. Pathway VectorStore (if configured)
+        """
         save_path = Path(path)
         save_path.mkdir(parents=True, exist_ok=True)
         
@@ -278,6 +420,7 @@ class RAPTORTree:
             "root_node_ids": [node.node_id for node in self.root_nodes],
             "leaf_node_ids": [node.node_id for node in self.leaf_nodes],
             "use_metadata_clustering": self.use_metadata_clustering,
+            "has_pathway_store": self.vectorstore is not None,
             "all_nodes": {}
         }
         
@@ -296,15 +439,24 @@ class RAPTORTree:
         with open(save_path / "tree.json", "w") as f:
             json.dump(tree_data, f, indent=2)
         
+        # Save Pathway VectorStore if configured
+        if self.vectorstore:
+            logger.info("  Saving Pathway VectorStore...")
+            vectorstore_path = save_path / "pathway_vectorstore"
+            self.vectorstore.save(str(vectorstore_path))
+            logger.info("  Pathway VectorStore saved")
+        
         # Try to save as pickle (faster to load but can fail with threading objects)
         try:
             # Store models temporarily
             temp_embedding = self.embedding_model
             temp_summarization = self.summarization_model
+            temp_vectorstore = self.vectorstore
             
             # Remove unpicklable models
             self.embedding_model = None
             self.summarization_model = None
+            self.vectorstore = None
             
             with open(save_path / "tree.pkl", "wb") as f:
                 pickle.dump(self, f)
@@ -312,19 +464,35 @@ class RAPTORTree:
             # Restore models
             self.embedding_model = temp_embedding
             self.summarization_model = temp_summarization
+            self.vectorstore = temp_vectorstore
             
-            logger.info("  Saved as both JSON and pickle")
+            logger.info("  Saved as JSON + pickle + Pathway" if self.vectorstore else "  Saved as JSON + pickle")
         except Exception as e:
             # Restore models if pickle failed
             self.embedding_model = temp_embedding
             self.summarization_model = temp_summarization
+            self.vectorstore = temp_vectorstore
             logger.warning("  Pickle save failed (%s), using JSON only", str(e))
-            logger.info("  Tree saved as JSON (will load correctly)")
+            logger.info("  Tree saved as JSON + Pathway" if self.vectorstore else "  Tree saved as JSON")
     
     @classmethod
     def load(cls, path: str, embedding_model: BaseEmbeddingModel, 
-             summarization_model: BaseSummarizationModel) -> 'RAPTORTree':
-        """Load a tree from disk."""
+             summarization_model: BaseSummarizationModel,
+             pathway_config: PathwayConfig = None) -> 'RAPTORTree':
+        """
+        Load a tree from disk with dual storage support.
+        
+        Loads from:
+        1. Pickle (fastest, if available)
+        2. JSON backup (always available)
+        3. Pathway VectorStore (if was saved with it)
+        
+        Args:
+            path: Directory path to load from
+            embedding_model: Embedding model to use
+            summarization_model: Summarization model to use
+            pathway_config: Optional Pathway configuration for loading vectorstore
+        """
         load_path = Path(path)
         
         # Try pickle first (fastest) - but may not exist if save failed
@@ -335,8 +503,20 @@ class RAPTORTree:
                     tree = pickle.load(f)
                     tree.embedding_model = embedding_model
                     tree.summarization_model = summarization_model
+                    
+                # Load Pathway VectorStore if it was saved
+                vectorstore_path = load_path / "pathway_vectorstore"
+                if vectorstore_path.exists() and pathway_config and PATHWAY_AVAILABLE:
+                    logger.info("  Loading Pathway VectorStore...")
+                    tree.vectorstore = PathwayVectorStore.load(
+                        str(vectorstore_path)
+                    )
+                    tree.pathway_config = pathway_config
+                    logger.info("  Loaded from pickle + Pathway (fast)")
+                else:
                     logger.info("  Loaded from pickle (fast)")
-                    return tree
+                
+                return tree
             except Exception as e:
                 logger.warning("  Pickle load failed (%s), trying JSON...", str(e))
         
@@ -351,7 +531,7 @@ class RAPTORTree:
         # Reconstruct tree
         config = TreeConfig(**tree_data["config"])
         use_metadata_clustering = tree_data.get("use_metadata_clustering", False)
-        tree = cls(embedding_model, summarization_model, config, use_metadata_clustering)
+        tree = cls(embedding_model, summarization_model, config, use_metadata_clustering, pathway_config)
         
         # Rebuild nodes
         all_nodes = {}
@@ -374,8 +554,20 @@ class RAPTORTree:
         tree.all_nodes = all_nodes
         tree.root_nodes = [all_nodes[node_id] for node_id in tree_data["root_node_ids"]]
         tree.leaf_nodes = [all_nodes[node_id] for node_id in tree_data["leaf_node_ids"]]
-
-        logger.info("  Loaded from JSON")
+        
+        # Load Pathway VectorStore if it was saved
+        vectorstore_path = load_path / "pathway_vectorstore"
+        has_pathway_store = tree_data.get("has_pathway_store", False)
+        
+        if has_pathway_store and vectorstore_path.exists() and pathway_config and PATHWAY_AVAILABLE:
+            logger.info("  Loading Pathway VectorStore...")
+            tree.vectorstore = PathwayVectorStore.load(
+                str(vectorstore_path)
+            )
+            logger.info("  Loaded from JSON + Pathway")
+        else:
+            logger.info("  Loaded from JSON")
+        
         return tree
     
     def get_all_texts(self) -> List[str]:

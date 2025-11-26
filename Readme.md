@@ -29,9 +29,34 @@ FinRAG is a **domain-aware RAG system** for financial documents, built on the **
 * 🎨 **Rich Formatting:** Beautiful terminal output with colors, tables, and progress bars
 * 📈 **Stock Scoring System:** Ensemble scoring with 5 methods (sentiment, trends, risk, quantitative, LLM)
 * 🔄 **Automatic Fallback:** Gracefully switches between OpenAI and free models
+* 🚀 **Pathway VectorStore:** Production-grade vector storage with HNSW index (primary storage)
+* ⚡ **Incremental Updates:** Add new documents without rebuilding entire tree (70-90% faster)
+* 🔌 **Complete Pipeline:** Single main.py for build → query → score workflow
 * ⚡ **Lazy Loading:** Fast startup with models loaded on first use
 * 🎯 **Metadata Clustering:** Hierarchical organization by financial metadata
 * 🚀 **Pathway Vector Store:** Efficient vector similarity search with metadata filtering (optional)
+
+---
+
+## 🚀 Quick Start (New Main Pipeline)
+
+The easiest way to use FinRAG is through the unified `main.py`:
+
+```bash
+# Build tree from PDFs
+python main.py --mode build
+
+# Query the system
+python main.py --mode query --question "What is Apple's revenue?"
+
+# Score a stock
+python main.py --mode score --ticker AAPL
+
+# Run full pipeline
+python main.py --mode all --ticker MSFT
+```
+
+**See [QUICKSTART_EXAMPLE.md](QUICKSTART_EXAMPLE.md) for detailed walkthrough.**
 
 ---
 
@@ -39,15 +64,22 @@ FinRAG is a **domain-aware RAG system** for financial documents, built on the **
 
 ```
 FinRAG/
+├── main.py               # 🆕 Complete pipeline (build, update, query, score)
 ├── docs/                 # Documentation
+│   ├── TREE_PATHWAY_INTEGRATION.md      # Pathway integration guide
+│   ├── INCREMENTAL_ADDITION_GUIDE.md    # Incremental updates guide
+│   └── ...
 ├── examples/             # Ready-to-run examples
-├── scripts/              # Utilities
+├── scripts/              # Utilities (build_tree.py, manage_tree.py)
 ├── tests/                # Test scripts
 ├── src/finrag/
 │   ├── core/             # Core algorithms (clustering, tree, retrieval)
-│   ├── models/           # Model wrappers (OpenAI, etc.)
+│   ├── models/           # Model wrappers (OpenAI, free models)
+│   ├── scoring/          # Stock scoring pipeline
+│   ├── vectorstore/      # 🆕 Pathway VectorStore implementation
 │   └── utils/            # Env loader, helpers
 ├── requirements.txt      # Python dependencies
+├── MAIN_USAGE.md         # 🆕 Complete main.py documentation
 └── README.md
 ```
 

@@ -29,13 +29,18 @@ class RAPTORRetriever:
         self.top_k = top_k
         self.use_pathway = use_pathway
         
-        # Initialize vector store if using Pathway
+        # Use existing vector store from tree if available, otherwise create new one
         self.vector_store = None
         if use_pathway:
-            self.vector_store = PathwayVectorStore(pathway_config or PathwayConfig())
-            # Add all tree nodes to vector store
-            if tree.all_nodes:
-                self._initialize_vector_store()
+            # First check if tree already has a vectorstore
+            if hasattr(tree, 'vectorstore') and tree.vectorstore is not None:
+                self.vector_store = tree.vectorstore
+            else:
+                # Create new vectorstore and initialize it
+                print("Initializing new PathwayVectorStore...")
+                self.vector_store = PathwayVectorStore(pathway_config or PathwayConfig())
+                if tree.all_nodes:
+                    self._initialize_vector_store()
     
     def _initialize_vector_store(self) -> None:
         """Initialize Pathway vector store with tree nodes."""
@@ -72,23 +77,20 @@ class RAPTORRetriever:
         # Traverse down the tree
         while current_nodes:
             if self.use_pathway and self.vector_store:
-                # Use Pathway vector store for similarity search
-                # Filter to only current level nodes
-                current_node_ids = {node.node_id for node in current_nodes}
+                # Use Pathway vector store with level filtering for efficient ANN search
+                current_level = current_nodes[0].level if current_nodes else 0
                 
-                # Search in vector store
-                all_results = self.vector_store.search(query_embedding, k=len(current_nodes))
+                # Search using Pathway's ANN index filtered by level
+                level_results = self.vector_store.search(
+                    query_embedding=query_embedding,
+                    k=k,
+                    filter_level=current_level
+                )
                 
-                # Filter to current nodes only
-                filtered_results = [
-                    (node, score) for node, score in all_results 
-                    if node.node_id in current_node_ids
-                ]
-                
-                # Get top-k
-                top_nodes = filtered_results[:k]
+                # Get top-k nodes from level results
+                top_nodes = level_results[:k]
             else:
-                # Original numpy-based approach
+                # Fallback: numpy-based approach for non-Pathway mode
                 node_embeddings = np.array([node.embedding for node in current_nodes])
                 similarities = cosine_similarity([query_embedding], node_embeddings)[0]
                 

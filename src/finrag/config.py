@@ -28,8 +28,8 @@ class FinRAGConfig:
     
     # Model configurations
     embedding_model: str = field(default_factory=lambda: os.getenv("FINRAG_EMBEDDING_MODEL", "text-embedding-3-small"))
-    llm_model: str = field(default_factory=lambda: os.getenv("FINRAG_LLM_MODEL", "gpt-4-turbo-preview"))
-    summarization_model: str = field(default_factory=lambda: os.getenv("FINRAG_SUMMARIZATION_MODEL", "gpt-3.5-turbo"))  # Changed to faster model
+    llm_model: str = field(default_factory=lambda: os.getenv("FINRAG_LLM_MODEL", "gpt-4o-mini"))
+    summarization_model: str = field(default_factory=lambda: os.getenv("FINRAG_SUMMARIZATION_MODEL", "gpt-4o-mini"))  # 128K context window
     
     # Chunking parameters
     chunk_size: int = field(default_factory=lambda: int(os.getenv("FINRAG_CHUNK_SIZE", "512")))
